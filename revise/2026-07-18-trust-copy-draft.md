@@ -1,6 +1,11 @@
 # Trust copy — draft for approval (2026-07-18)
 
-**Status: DRAFT. Not shipped.** Per the post-audit cleanup prompt item 1: draft the copy
+**Status: SHIPPED 2026-11-25** (Phase 0, `claude/phase0-trust-wire`). The text below is of
+record and now lives verbatim in `lib/trustCopy.js`, rendered on the diagnostic and on the
+drill's data panel. Change it there and here together, never in one place. Original note
+follows.
+
+**Status at drafting: DRAFT. Not shipped.** Per the post-audit cleanup prompt item 1: draft the copy
 now, do not replace the live copy (collapsed to a single register 2026-07-18 — see below).
 This copy gates the **drill build** (the
 seam rule — what a contract line promises, every downstream component must keep), so it

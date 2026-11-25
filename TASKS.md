@@ -121,14 +121,24 @@ implemented; see JOURNEY.md for the story.)*
       banking gate (bank on existence, badge on quality) + verdict-backed badge; notes →
       cheatsheet. **Gated:** cost probe (Codex measures the full loop; meter-vs-bundle UI
       waits on the number). STT = browser Web Speech (v1). (Jul 18)
-- [ ] Interview baseline deletion path — saved diagnostic transcript/coaching signals
-      are sensitive; add a real "delete this plan's data" path when persistence grows
-      beyond browser-local plan state. Never surface the "before" snapshot alone; show
-      it only paired with improvement. (Jul 17)
-- [ ] Retake persistence decision — current stance: earlier take history is session-only
-      coaching signal; final confirmed transcript + final delivery metrics are saved
-      for the plan. If retake count/first-vs-final metrics become persistent, disclose
-      it in coaching language before recording it. (Jul 17)
+      **DONE Nov 25:** phases 1-8 shipped Jul 18; Phase 0 (the trust-copy wire + the three
+      clauses it needed true — retained takes, plan-scoped grading, a readable/reusable
+      story bank — plus the delete doors) shipped Nov 25 on `claude/phase0-trust-wire`.
+      The speak-runner build is complete. What remains of interview mode is Session B's
+      OTHER half: the mock runner, the walk-in card, the post-interview loop.
+- [x] **Interview baseline deletion path** — BUILT Nov 25 (Phase 0). `lib/planData.js`
+      states everything a prep wrote and deletes it for real; `components/DataDoors.js`
+      is the per-plan door, the resume has its own beside it (ADR-0006 consequence 7),
+      and the third door — delete one story — sits on the story bank. The confirmation
+      names the counts, the lost "before" snapshot and the surviving-story count, as a
+      loss and without asking why. The "before" snapshot is still never surfaced alone.
+      (Jul 17 → Nov 25)
+- [x] **Retake persistence decision** — RESOLVED Nov 25 (Phase 0) the way ADR-0002
+      decided it: every take persists per plan (`lib/takes.js`, plus the diagnostic
+      baseline's own take history), and the disclosure shipped in the SAME change —
+      the approved Neutral trust copy, which says takes plural in so many words. The
+      old "for this session only" line is gone and a zero-API lock keeps that wording
+      out of `VoiceInput.js`. (Jul 17 → Nov 25)
 - [ ] Interactive check variants — drag-to-classify / click-the-error / pick-the-codes,
       rendered client-side from the same check data (one checkGenre enum max). After
       the DuckDB workspace. (Jul 15)

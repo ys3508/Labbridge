@@ -5,10 +5,14 @@ import { Note } from "./ui";
 import VoiceInput, { formatDeliveryMetrics } from "./VoiceInput";
 import Cheatsheet from "./Cheatsheet";
 import DrillCostNote from "./DrillCostNote";
+import DataDoors from "./DataDoors";
+import StoryBank from "./StoryBank";
 import { DEPTH_OPTIONS, PURPOSE_OPTIONS, WEB_AUGMENT } from "@/lib/constants";
 import { looksLikeUrl } from "@/lib/stubs";
 import { addNote, getNotes, deleteNote } from "@/lib/drillNotes";
-import { bankClaim, SOURCES, TIERS } from "@/lib/storybank";
+import { bankClaim, eraseClaim, getClaims, SOURCES, TIERS } from "@/lib/storybank";
+import { getTakes, saveTakes } from "@/lib/takes";
+import { claimDiagnosticBaseline } from "@/lib/planData";
 
 const post = (url, body) =>
   fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
@@ -40,6 +44,24 @@ export default function PlanView({ form, isBeginner, onBack }) {
   // is earned separately, verdict-backed. Interview done-marking keys on this,
   // not on mere draft existence.
   const [banked, setBanked] = useState({});
+  // Story bank re-read tick (the bank is read straight from storage, like kept
+  // notes) + the post-delete receipt. `wiped` replaces the whole workspace: the
+  // records are gone from storage, but this component still holds them in
+  // state, and anything the user touched next would write them back. ADR-0006
+  // consequence 1 calls that a silent survivor, so the workspace stops here.
+  const [bankTick, setBankTick] = useState(0);
+  const [wiped, setWiped] = useState(null);
+  // The diagnostic baseline is written before any plan exists — it is what the
+  // plan is built FROM — so it carries no plan key of its own. The first
+  // workspace to open after it was captured claims it, which is what lets a
+  // delete purge this plan's "before" snapshot without reaching into another
+  // plan's.
+  useEffect(() => {
+    if (!plan?.learningSequence) return;
+    try {
+      claimDiagnosticBaseline(planKey(plan.learningSequence));
+    } catch {}
+  }, [plan]);
   useEffect(() => {
     if (!plan?.learningSequence) return;
     try {
@@ -207,6 +229,12 @@ export default function PlanView({ form, isBeginner, onBack }) {
   }, []);
   useEffect(() => {
     if (!plan?.learningSequence?.length) return;
+    // A delete stops the clock. This interval outlives the workspace render, so
+    // without the guard it writes lb_time back seconds after the user deleted
+    // it — a silent survivor (ADR-0006 consequence 1), and the one writer here
+    // that doesn't need the user to touch anything. Caught in live verification,
+    // not in review.
+    if (wiped) return;
     const iv = setInterval(() => {
       if (document.hidden) return;
       if (activeSurface !== "task") return;
@@ -221,7 +249,7 @@ export default function PlanView({ form, isBeginner, onBack }) {
     }, 5000);
     return () => clearInterval(iv);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [plan, activeSurface, activeIndex]);
+  }, [plan, activeSurface, activeIndex, wiped]);
 
   const markDone = (i) => {
     setDone((prev) => {
@@ -456,6 +484,42 @@ export default function PlanView({ form, isBeginner, onBack }) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [plan]);
+
+  // The delete receipt (ADR-0006). It stands before every other branch on
+  // purpose: the workspace must not render again from in-memory state whose
+  // records are gone. "Start over" reloads rather than navigating, so nothing
+  // this component still holds can be written back.
+  if (wiped) {
+    const removed = [
+      wiped.records && `${wiped.records} stored record${wiped.records === 1 ? "" : "s"}`,
+      wiped.takes && `${wiped.takes} take${wiped.takes === 1 ? "" : "s"}`,
+      wiped.notes && `${wiped.notes} note${wiped.notes === 1 ? "" : "s"}`,
+      wiped.claims && `${wiped.claims} banked stor${wiped.claims === 1 ? "y" : "ies"}`,
+      wiped.baseline && "your first two answers",
+    ].filter(Boolean);
+    return (
+      <div className="mx-auto max-w-lg py-16 fade-up">
+        <div className="rounded-xl border border-slate-200 bg-white px-5 py-4">
+          <p className="text-sm font-semibold text-ink">This prep&apos;s data is deleted.</p>
+          <p className="mt-2 text-sm leading-relaxed text-ink-soft">
+            {removed.length ? `Removed: ${removed.join(", ")}.` : "There was nothing stored to remove."}
+            {wiped.summary?.claimsSurviving
+              ? ` ${wiped.summary.claimsSurviving} stor${wiped.summary.claimsSurviving === 1 ? "y" : "ies"} stayed in your bank, grounded in another prep.`
+              : ""}
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              if (typeof window !== "undefined") window.location.reload();
+            }}
+            className="mt-4 rounded-lg bg-brand-500 px-4 py-2 text-sm font-semibold text-white hover:bg-brand-600"
+          >
+            Start over
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (error) {
     return (
@@ -822,6 +886,42 @@ export default function PlanView({ form, isBeginner, onBack }) {
                 questions={modules.map((m) => m.task?.title || m.topic)}
                 notes={plan?.learningSequence ? getNotes(scopedPlanKey("lb_drill", plan.learningSequence)) : []}
                 claims={[]}
+              />
+            </div>
+          )}
+          {purpose === "interview" && !focused && plan?.learningSequence && (
+            // The story bank + the data doors (Phase 0). The bank is what makes
+            // "reuse from one interview to the next" a mechanism and not just a
+            // promise; the doors are ADR-0006's per-plan and resume deletes.
+            <div className="mt-4 space-y-5 rounded-xl border border-slate-200 bg-white/80 p-4">
+              <StoryBank
+                claims={(() => {
+                  void bankTick;
+                  return getClaims({});
+                })()}
+                currentPlanId={scopedPlanKey("lb_drill", plan.learningSequence)}
+                onReuse={(claim) => {
+                  // Reuse = the story becomes this prep's material, through the
+                  // same notes seam the dig and the cheatsheet already read.
+                  try {
+                    addNote({
+                      planKey: scopedPlanKey("lb_drill", plan.learningSequence),
+                      text: claim.text,
+                      source: "story-bank",
+                    });
+                  } catch {}
+                  setBankTick((t) => t + 1);
+                }}
+                onErase={(claim) => {
+                  try {
+                    eraseClaim(claim.id);
+                  } catch {}
+                  setBankTick((t) => t + 1);
+                }}
+              />
+              <DataDoors
+                planKey={planKey(plan.learningSequence)}
+                onDeleted={(result) => setWiped(result)}
               />
             </div>
           )}
@@ -3075,8 +3175,10 @@ function DigStrip({ notes, onNotes, moduleIndex, task, kept = [], onDeleteKept }
 // escalation (G6, open). Requested explicitly, shown as a text interrupt, and
 // never regenerated for the same exchange. The push is where a borrowed answer
 // gets caught — the spark stance enforces nothing but the push. Delivery signal
-// + the exchange turns ride out via onSignal ({metrics, takes, turns}) —
-// session-only, per the live copy's promise (persistence waits for the trust copy).
+// + the exchange turns ride out via onSignal ({metrics, takes, turns}).
+// Takes PERSIST per plan as of Phase 0 (ADR-0002 decision A: store earlier takes
+// and say them back as coaching). The exchange itself stays session-only — a
+// push is a live interruption, not a saved artifact.
 function SpeakPanel({ step, plan, moduleIndex, draft, onDraftChange, task, onSignal, exchange, setExchange, notes, onNotes, taskBanked, onBank }) {
   const file = deliverableName(step, moduleIndex);
   const words = wordCount(draft);
@@ -3093,6 +3195,22 @@ function SpeakPanel({ step, plan, moduleIndex, draft, onDraftChange, task, onSig
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const kept = drillKey ? getNotes(drillKey) : []; // re-read each render; keptTick forces one
   void keptTick;
+  // Retained takes are keyed by the bare plan key + a per-answer slot, so a
+  // plan delete sweeps them with everything else (lib/planData.js).
+  const takesPlanKey = plan?.learningSequence ? planKey(plan.learningSequence) : "";
+  const takeSlot = `task-${moduleIndex}`;
+  // Read once per mount, not per render: VoiceInput seeds its own take state
+  // from this and then owns the list, so a re-read mid-session would fight it.
+  const [restoredTakes] = useState(() =>
+    takesPlanKey ? getTakes(takesPlanKey, { slot: takeSlot }) : []
+  );
+  // The push response is spoken too, so its takes are takes — "every take, not
+  // just the last" covers them. (The push TEXT stays session-only: a live
+  // interruption, not an artifact the user keeps.)
+  const responseSlot = `task-${moduleIndex}-response`;
+  const [restoredResponseTakes] = useState(() =>
+    takesPlanKey ? getTakes(takesPlanKey, { slot: responseSlot }) : []
+  );
   // The exchange itself (pushText/pushResponse) lives in the moments shell so it
   // survives beat navigation — a panel remount must not offer a second push.
   const pushText = exchange?.pushText || "";
@@ -3124,6 +3242,24 @@ function SpeakPanel({ step, plan, moduleIndex, draft, onDraftChange, task, onSig
     if (sig || turns) onSignal?.({ ...(sig || {}), ...(turns ? { turns } : {}) });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [voiceSignal, responseSignal, pushText, pushResponse, draft]);
+
+  // Persist the take history (Phase 0). saveTakes REPLACES a slot, because
+  // VoiceInput re-emits its whole list after every stop. An empty list is not
+  // written: a fresh mount emits [] before the user speaks, and writing that
+  // would erase the history we just restored.
+  useEffect(() => {
+    if (!takesPlanKey) return;
+    const takes = voiceSignal?.takes;
+    if (Array.isArray(takes) && takes.length) saveTakes({ planKey: takesPlanKey, slot: takeSlot, takes });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [voiceSignal, takesPlanKey, takeSlot]);
+
+  useEffect(() => {
+    if (!takesPlanKey) return;
+    const takes = responseSignal?.takes;
+    if (Array.isArray(takes) && takes.length) saveTakes({ planKey: takesPlanKey, slot: responseSlot, takes });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [responseSignal, takesPlanKey, responseSlot]);
 
   const facePush = async () => {
     if (pushBusy || pushText || !(draft || "").trim()) return; // one per take, never regenerated
@@ -3172,7 +3308,11 @@ function SpeakPanel({ step, plan, moduleIndex, draft, onDraftChange, task, onSig
     if (!canBank || taskBanked) return;
     let review = null;
     try {
-      review = JSON.parse(localStorage.getItem(`lb_review_${moduleIndex}`) || "null");
+      // Same plan-scoped key CoachReview writes (see its storeKey).
+      const reviewKey = plan?.learningSequence
+        ? scopedPlanKey(`lb_review_${moduleIndex}`, plan.learningSequence)
+        : `lb_review_${moduleIndex}`;
+      review = JSON.parse(localStorage.getItem(reviewKey) || "null");
     } catch {}
     const survived = Boolean(review && /surviv/i.test(review.overall || ""));
     try {
@@ -3221,6 +3361,7 @@ function SpeakPanel({ step, plan, moduleIndex, draft, onDraftChange, task, onSig
           onMetricsChange={setVoiceSignal}
           tone={tone}
           question={task.managerRequest || task.title || ""}
+          initialTakes={restoredTakes}
         />
         {(draft || "").trim() && (
           // The replay + self-read beat: no TTS exists (fork 6 killed "hear it"),
@@ -3258,6 +3399,7 @@ function SpeakPanel({ step, plan, moduleIndex, draft, onDraftChange, task, onSig
               onMetricsChange={setResponseSignal}
               tone={tone}
               question={pushText}
+              initialTakes={restoredResponseTakes}
             />
             {pushResponse.trim() && (
               <p className="text-xs leading-relaxed text-ink-soft">
@@ -3768,7 +3910,13 @@ function FreeTextCheck({ comprehension, task, step, moduleIndex, purpose }) {
 // auto-fires — each review is a real, if tiny, API spend); the last review is
 // kept per task so a refresh doesn't re-bill.
 function CoachReview({ draft, task, step, plan, purpose, criteria, redFlags, concept, moduleIndex, onDiscuss, speakSignal }) {
-  const storeKey = `lb_review_${moduleIndex}`;
+  // Plan-scoped (Phase 0). It was `lb_review_${moduleIndex}` — global, so task
+  // 2 of a new plan read task 2 of an old one's grading, and a plan delete
+  // could not find it. The approved copy promises grading is "kept with that
+  // answer for this plan"; this is what makes that true.
+  const storeKey = plan?.learningSequence
+    ? scopedPlanKey(`lb_review_${moduleIndex}`, plan.learningSequence)
+    : `lb_review_${moduleIndex}`;
   const [result, setResult] = useState(() => {
     try {
       if (typeof window === "undefined") return null;

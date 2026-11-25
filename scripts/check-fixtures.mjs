@@ -31,6 +31,24 @@ import {
   deletePlanNotes,
   getNotes,
 } from "../lib/drillNotes.js";
+import {
+  assertTakesDeleteCoverage,
+  createTakesStore,
+  deletePlanTakes,
+  getTakes,
+  saveTakes,
+} from "../lib/takes.js";
+import {
+  assertPlanDataDeleteCoverage,
+  claimDiagnosticBaseline,
+  createPlanDataStorage,
+  deletePlanData,
+  deleteResumeData,
+  drillKeyFor,
+  planDataSummary,
+  resumeDataSummary,
+} from "../lib/planData.js";
+import { TRUST_COPY } from "../lib/trustCopy.js";
 
 let failures = 0;
 const fail = (msg) => { console.error("✗", msg); failures++; };
@@ -400,5 +418,171 @@ else fail("storybank writer/deleter coverage is incomplete");
 const intakeSrc = fs.readFileSync("app/api/intake/route.js", "utf8");
 if (/const fallback[\s\S]*?tone:\s*"neutral"/.test(intakeSrc)) ok("intake no-signal default tone is neutral (ADR-0007 / G7)");
 else fail("intake no-signal default tone is not neutral (ADR-0007 / G7)");
+
+// ---------------------------------------------------------------------------
+// Phase 0 — the trust-copy wire. Every check below exists because a clause of
+// the shipped copy is only true while the code keeps it; these are the locks
+// that fail the build when one drifts.
+// ---------------------------------------------------------------------------
+
+// Takes persist per plan and per answer slot (ADR-0002 decision A).
+const takeStore = createTakesStore();
+saveTakes(
+  { planKey: "plan-takes", slot: "task-0", takes: [{ transcript: "first go", metrics: { takeNumber: 1 } }] },
+  { store: takeStore }
+);
+saveTakes(
+  {
+    planKey: "plan-takes",
+    slot: "task-0",
+    takes: [
+      { transcript: "first go", metrics: { takeNumber: 1 } },
+      { transcript: "second go", metrics: { takeNumber: 2 } },
+    ],
+  },
+  { store: takeStore }
+);
+const storedTakes = getTakes("plan-takes", { slot: "task-0" }, { store: takeStore });
+if (storedTakes.length === 2 && storedTakes[0].takeNumber === 1) ok("retained takes replace a slot rather than duplicating it");
+else fail(`retained takes did not replace the slot cleanly (got ${storedTakes.length})`);
+if (storedTakes.every((take) => !("audio" in take))) ok("a retained take carries no audio field (the no-audio promise)");
+else fail("a retained take carries an audio field");
+if (deletePlanTakes("plan-takes", { store: takeStore }).removedTakes === 2) ok("deletePlanTakes removes a plan's whole take history");
+else fail("deletePlanTakes did not remove the plan's takes");
+if (assertTakesDeleteCoverage().ok) ok("takes writers all declare deleters (ADR-0006 checker rule)");
+else fail("takes writer/deleter coverage is incomplete");
+
+// A plan delete is real, reaches everything the plan wrote, and reaches NOTHING
+// another plan wrote (ADR-0006 + the storybank amendment's survivor rule).
+const planA = "lb_progress_aaa";
+const planB = "lb_progress_bbb";
+const drillA = drillKeyFor(planA);
+const planStorage = createPlanDataStorage({
+  [`lb_drafts_${planA}`]: JSON.stringify({ 0: "my confirmed answer" }),
+  [`lb_review_0_${planA}`]: JSON.stringify({ overall: "survived the push" }),
+  [`lb_chat_0_${planA}`]: "[]",
+  [planA]: "[0]",
+  [`lb_drafts_${planB}`]: JSON.stringify({ 0: "the other plan's answer" }),
+  lb_intake_last: JSON.stringify({
+    resume: "Built a three-statement model for a 115-unit franchisee",
+    diagnostic: { q1: { answer: "cold answer" }, audioStored: false },
+  }),
+});
+const planBank = createStorybankStore();
+const planNotes = createDrillNotesStore();
+const planTakes = createTakesStore();
+const planOpts = { storage: planStorage, storybank: { store: planBank }, notes: { store: planNotes }, takes: { store: planTakes } };
+const onlyHere = bankClaim(
+  { text: "ran a quality-of-earnings review end to end", confirmed: true, source: SOURCES.SAID_ALOUD, tier: TIERS.SAID_ALOUD, plan_id: drillA },
+  { store: planBank, timestamp: "2026-07-18T01:00:00.000Z" }
+);
+const alsoElsewhere = bankClaim(
+  { text: "led the IC memo for a carve-out", confirmed: true, source: SOURCES.SAID_ALOUD, tier: TIERS.SAID_ALOUD, plan_id: drillA },
+  { store: planBank, timestamp: "2026-07-18T01:01:00.000Z" }
+);
+bankClaim(
+  { claim_id: alsoElsewhere.claim.id, text: alsoElsewhere.claim.text, source: SOURCES.SAID_ALOUD, tier: TIERS.SAID_ALOUD, plan_id: drillKeyFor(planB) },
+  { store: planBank, timestamp: "2026-07-18T01:02:00.000Z" }
+);
+addNote({ planKey: drillA, taskIndex: 0, text: "the working-capital peg moved 400k" }, { store: planNotes });
+saveTakes({ planKey: planA, slot: "task-0", takes: [{ transcript: "take one", metrics: { takeNumber: 1 } }] }, { store: planTakes });
+
+if (claimDiagnosticBaseline(planA, { storage: planStorage }).claimed) ok("the diagnostic baseline is claimed by the plan that opens on it");
+else fail("the diagnostic baseline was not claimed by its plan");
+
+const summary = planDataSummary(planA, planOpts);
+if (summary.answers === 1 && summary.takes === 1 && summary.notes === 1) ok("plan-delete summary counts the answers, takes and notes it will remove");
+else fail(`plan-delete summary miscounted: ${JSON.stringify(summary)}`);
+if (summary.claimsDeleted === 1 && summary.claimsSurviving === 1) ok("plan-delete summary separates dying claims from survivors (the survivor rule, with its count)");
+else fail(`plan-delete summary got the survivor split wrong: ${JSON.stringify(summary)}`);
+if (summary.baseline === true) ok("plan-delete summary names the lost 'before' snapshot (ADR-0006 consequence 3)");
+else fail("plan-delete summary does not name the lost before snapshot");
+
+deletePlanData(planA, planOpts);
+if (!planStorage.getItem(`lb_drafts_${planA}`) && !planStorage.getItem(`lb_review_0_${planA}`) && !planStorage.getItem(planA))
+  ok("plan delete purges every plan-scoped record, the plan-scoped grading included");
+else fail("plan delete left a plan-scoped record behind");
+if (planStorage.getItem(`lb_drafts_${planB}`)) ok("plan delete leaves another plan's records untouched");
+else fail("plan delete reached another plan's records");
+if (!getTakes(planA, {}, { store: planTakes }).length && !getNotes(drillA, {}, { store: planNotes }).length)
+  ok("plan delete reaches retakes and kept notes (ADR-0002 consequence 4)");
+else fail("plan delete left takes or notes behind");
+const leftInBank = getClaims({}, { store: planBank });
+if (leftInBank.length === 1 && leftInBank[0].id === alsoElsewhere.claim.id)
+  ok("plan delete keeps only the claim grounded outside the plan (survivor rule)");
+else fail(`plan delete got the survivor rule wrong: ${JSON.stringify(leftInBank.map((c) => c.text))}`);
+void onlyHere;
+if (!JSON.parse(planStorage.getItem("lb_intake_last")).diagnostic) ok("plan delete purges the diagnostic baseline it claimed");
+else fail("plan delete left the diagnostic baseline behind");
+if (JSON.parse(planStorage.getItem("lb_intake_last")).resume) ok("plan delete leaves the resume alone — it has its own door (consequence 7)");
+else fail("plan delete deleted the resume, which belongs to the resume door");
+
+// The resume door. Deleting every plan must not leave resume text on file.
+if (resumeDataSummary(planOpts).present) ok("resume door reports the resume text it holds");
+else fail("resume door cannot see the stored resume text");
+deleteResumeData(planOpts);
+if (!JSON.parse(planStorage.getItem("lb_intake_last")).resume) ok("resume door deletes the resume text (ADR-0006 consequence 7)");
+else fail("resume door left the resume text behind");
+if (assertPlanDataDeleteCoverage().ok) ok("every plan-data writer declares a deleter (ADR-0006 checker rule)");
+else fail("plan-data writer/deleter coverage is incomplete");
+
+// The copy itself. ADR-0002's rule: the takes-plural disclosure and the
+// no-audio line must co-occur — one without the other is the drift that makes
+// a true sentence read as a false one.
+if (/every take, not just the last/.test(TRUST_COPY) && /never keep audio/.test(TRUST_COPY))
+  ok("trust copy keeps the takes-plural disclosure and the no-audio line together (ADR-0002)");
+else fail("trust copy lost the takes-plural / no-audio pairing");
+if (/kept with that answer for this plan/.test(TRUST_COPY)) ok("trust copy states grading is plan-scoped (item 7)");
+else fail("trust copy no longer states that grading is plan-scoped");
+if (/reuse from one interview to the next/.test(TRUST_COPY) && /has its own separate delete/.test(TRUST_COPY))
+  ok("trust copy states the per-user bank and the separate resume delete (items 4, 5)");
+else fail("trust copy lost the story-bank or resume-delete clause");
+
+// Clause -> surface. The copy is wired from ONE module on both surfaces, and
+// the lines it replaced are gone.
+const diagnosticSrc = fs.readFileSync("components/DiagnosticFlow.js", "utf8");
+const doorsSrc = fs.readFileSync("components/DataDoors.js", "utf8");
+const bankSrc = fs.readFileSync("components/StoryBank.js", "utf8");
+if (/TRUST_COPY/.test(diagnosticSrc) && /from "@\/lib\/trustCopy"/.test(diagnosticSrc)) ok("the diagnostic renders the trust copy from lib/trustCopy.js");
+else fail("the diagnostic does not render the trust copy from its one source");
+if (/TRUST_COPY/.test(doorsSrc) && /from "@\/lib\/trustCopy"/.test(doorsSrc)) ok("the data doors render the trust copy from lib/trustCopy.js");
+else fail("the data doors do not render the trust copy from its one source");
+if (!/We save your confirmed transcript and coaching signals/.test(diagnosticSrc)) ok("the superseded standing trust line is gone from the diagnostic");
+else fail("the superseded standing trust line is still in the diagnostic");
+if (!/for this session only/.test(voiceSrc)) ok("the 'this session only' retake note is gone (takes persist now)");
+else fail("the retake note still promises session-only takes while takes persist");
+if (/retakeHistoryStored: true/.test(diagnosticSrc) && !/retakeHistoryStored: false/.test(diagnosticSrc))
+  ok("the diagnostic baseline records that take history IS stored");
+else fail("the diagnostic baseline still claims take history is not stored");
+if (/takes/.test(diagnosticSrc) && /delivery: finalMetrics \|\| takes\.length/.test(diagnosticSrc))
+  ok("the diagnostic persists every take, not just the final metrics");
+else fail("the diagnostic does not persist its take history");
+if (/scopedPlanKey\(`lb_review_\$\{moduleIndex\}`/.test(planViewSrc) && !/`lb_review_\$\{moduleIndex\}`\s*\|\|\s*"null"/.test(planViewSrc))
+  ok("the coach review is stored under a plan-scoped key (grading is 'for this plan')");
+else fail("the coach review key is not plan-scoped");
+if (/initialTakes/.test(voiceSrc) && /initialTakes=\{restoredTakes\}/.test(planViewSrc))
+  ok("restored takes are handed back to the speak loop, so the coach surface can reference them (ADR-0002)");
+else fail("retained takes are persisted without a coach surface that can reference them");
+
+// The doors say what ADR-0006 requires them to say, in the register it requires.
+const doorsText = doorsSrc.replace(/\s+/g, " ");
+if (/before/i.test(doorsText) && /nothing to show you how far you moved/.test(doorsText))
+  ok("the plan-delete confirmation names the lost 'before' snapshot as a loss (consequence 3)");
+else fail("the plan-delete confirmation does not name the lost before snapshot");
+if (/stay\s*\n?\s*\{summary\.claimsSurviving === 1 \? "s" : ""\}/.test(doorsSrc) || /claimsSurviving/.test(doorsSrc))
+  ok("the plan-delete confirmation names the surviving-story count (amendment, consequence 1)");
+else fail("the plan-delete confirmation does not name surviving stories");
+if (/will not come back/.test(doorsText)) ok("the plan-delete confirmation states erase-strength (consequence 6)");
+else fail("the plan-delete confirmation does not state that the delete is final");
+if (!/\bwhy\b\s*\?/i.test(doorsText)) ok("no door asks the user why they are deleting (consequence 5)");
+else fail("a door asks why the user is deleting");
+if (/if \(wiped\) return;/.test(planViewSrc) && /activeIndex, wiped\]/.test(planViewSrc))
+  ok("the time tracker stops on a delete — no writer outlives it (ADR-0006 consequence 1)");
+else fail("a writer can outlive the delete and re-create a deleted record");
+if (/Keep for this prep/.test(bankSrc)) ok("the story bank gives the reuse mechanism the copy promises (item 4)");
+else fail("the story bank has no reuse path, so 'reuse from one interview to the next' is copy without a mechanism");
+if (/Delete this story/.test(bankSrc)) ok("the story bank carries the third door (one story)");
+else fail("the story bank has no per-story delete");
+
 
 process.exit(failures ? 1 : 0);

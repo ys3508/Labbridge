@@ -525,6 +525,39 @@ per take. Verified in demo end-to-end at zero cost: keep → 1 note in the drill
 the gate; 8 new wiring locks; 71 zero-API checks green; lint clean; no console errors. What
 remains of the build is exactly one thing: Phase 0, the trust-copy wire — gated on Sissi.
 
+**Phase 0 — the trust copy ships, and three clauses had to be made true first (Nov 25).**
+Sissi gave the ship call. The wire itself was five minutes; the clause audit was the work.
+Reading the approved Neutral copy against the code line by line turned up three promises it
+would have shipped false. **"Every take, not just the last"** — takes lived in React state and
+died with the tab, deliberately, because the OLD copy said "this session only"; so
+`lib/takes.js` now keeps them per plan and per answer slot (replace-on-write, since VoiceInput
+re-emits its whole list), the diagnostic baseline stores its take history too, and restored
+takes ride back into the speak loop so the coach surface can still reference them — ADR-0002's
+rule that nothing is persisted that can't be said back. **"Grading kept with that answer for
+this plan"** — the coach review was stored at `lb_review_<taskIndex>`, no plan in the key, so
+task 2 of a new prep read task 2 of an old one's grading and no delete could find it; it is
+plan-scoped now. **"A story bank you can reuse from one interview to the next"** — storybank
+made that true in storage months ago, but nothing could READ it, so the reuse half was copy
+with no mechanism; `components/StoryBank.js` lists the answers you said aloud across preps,
+with "Keep for this prep" pulling an earlier interview's story into this one's notes through
+the same seam the dig and cheatsheet already read. **"You can delete a plan's data"** — the
+known flag. `deletePlan` existed in the lib; no user-facing door did. `lib/planData.js` is now
+the single statement of what a prep wrote (it sweeps by plan-key suffix, so a scopedPlanKey
+prefix added later is covered without editing a list), and `components/DataDoors.js` is the
+door, with the resume's separate door beside it and the third — delete one story — on the bank
+itself. The confirmation says what ADR-0006 requires and in its register: the counts, the lost
+"before" snapshot named as a loss, the surviving-story count with the survivor rule stated
+plainly, erase-strength, and no question about why. **The bug live verification caught:** the
+first real delete left `lb_time_` behind — the time tracker is an interval that outlives the
+workspace render and wrote the record back seconds later. A silent survivor, exactly
+ADR-0006 consequence 1, invisible to review and obvious the moment you watch storage. The
+clock stops on a delete now, and a lock keeps it stopped. Verified in demo at zero cost: the
+populated confirmation ("1 confirmed answer, 2 takes and their delivery reads, 1 kept note and
+1 banked story go"), the delete itself (zero survivors after two interval ticks, another
+prep's records untouched, the story grounded elsewhere still in the bank, the resume kept for
+its own door), the resume door, and takes rehydrating as "2 takes kept as coaching signal."
+106 zero-API checks green, lint clean, no console errors. The drill build is done.
+
 ---
 
 ## Where it stands

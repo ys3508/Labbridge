@@ -11,6 +11,7 @@
 
 import { useCallback, useState } from "react";
 import VoiceInput, { formatDeliveryMetrics } from "@/components/VoiceInput";
+import { TRUST_COPY } from "@/lib/trustCopy";
 
 // Template contract lines for clean single-signal intake. Vulnerable/fused
 // intake gets the model-written line from the intake bundle instead.
@@ -137,10 +138,21 @@ function DiagnosticQuestion({ title, question, note, substanceKey, deliveryKey, 
 function saveDiagnosticBaseline(key, answer, review, delivery) {
   if (typeof window === "undefined") return;
   const finalMetrics = delivery?.metrics || null;
+  // Phase 0 / ADR-0002 decision A: every take is kept, not just the last — the
+  // earlier ones carry the delivery signal that the coaching is built from
+  // ("you found it by take three"). Transcript + its delivery read only; there
+  // is no audio field here and none may be added.
+  const takes = (Array.isArray(delivery?.takes) ? delivery.takes : [])
+    .filter((take) => String(take?.transcript || "").trim())
+    .map((take, index) => ({
+      takeNumber: take?.metrics?.takeNumber || index + 1,
+      transcript: String(take.transcript).trim(),
+      metrics: take?.metrics || null,
+    }));
   const safeEntry = {
     answer,
     review,
-    delivery: finalMetrics ? { metrics: finalMetrics } : null,
+    delivery: finalMetrics || takes.length ? { metrics: finalMetrics, takes } : null,
     savedAt: Date.now(),
   };
   try {
@@ -153,7 +165,7 @@ function saveDiagnosticBaseline(key, answer, review, delivery) {
           ...(prev.diagnostic || {}),
           [key]: safeEntry,
           audioStored: false,
-          retakeHistoryStored: false,
+          retakeHistoryStored: true,
           updatedAt: Date.now(),
         },
       })
@@ -187,7 +199,7 @@ export default function DiagnosticFlow({ intake, onDone, onSkip, onBack, q2Reset
               ...(prev.diagnostic || {}),
               q2Skipped: true,
               audioStored: false,
-              retakeHistoryStored: false,
+              retakeHistoryStored: true,
               updatedAt: Date.now(),
             },
           })
@@ -221,7 +233,12 @@ export default function DiagnosticFlow({ intake, onDone, onSkip, onBack, q2Reset
       </div>
       <p className="max-w-prose px-1 text-sm leading-relaxed text-ink-soft">{diagnosticFrame(bundle.tone)}</p>
       <p className="max-w-prose px-1 text-xs leading-relaxed text-ink-faint">
-        We save your confirmed transcript and coaching signals for this plan. We do not store audio.
+        {/* The approved Neutral copy replaces the old standing line, which
+            described a system that stopped existing: takes are retained now,
+            grading rides the plan-stamped event, the bank is per-user, and both
+            deletes are reachable. One source (lib/trustCopy.js) — never a
+            second, drifting copy of it here. */}
+        {TRUST_COPY}
       </p>
 
       <DiagnosticQuestion

@@ -53,16 +53,30 @@ may only land once the speak-runner track (item 2, retained takes) and the story
 (items 4 + 7) have made its clauses true. Register is **approved (Neutral)** — no content
 decision remains; this phase is now purely the wiring + the seam check.
 
-**Acceptance**
-- [ ] The approved **Neutral** copy from `revise/2026-07-18-trust-copy-draft.md` is wired into
-      the diagnostic/drill trust line (takes plural, pause marks, plan-scoped grading, not-total
-      deletion, unchanged no-audio promise), replacing the `DiagnosticFlow.js` standing line and
-      folding in the `VoiceInput.js` retake note.
-- [ ] **Every clause is true-in-code at wire time** — retained takes (Phase 1/6), per-user story
-      bank (S1–S2), plan-scoped grading (S3), real per-plan delete (S4). No clause asserts a
-      capability not yet shipped.
+**Acceptance — SHIPPED 2026-11-25 (`claude/phase0-trust-wire`)**
+- [x] The approved **Neutral** copy is wired, verbatim, from ONE module (`lib/trustCopy.js`)
+      into both surfaces: the diagnostic (replacing the standing line) and the drill's data
+      panel. The `VoiceInput.js` retake note shortened to the takes-plural + no-audio fragments
+      of that same copy; its "for this session only" wording is gone and locked out.
+- [x] **Every clause is true-in-code at wire time.** The audit found three that were not, and
+      each was built before the wire:
+      - *every take, not just the last* → `lib/takes.js` (per plan, per answer slot) + the
+        diagnostic baseline's `takes`; restored takes ride back into the speak loop so the
+        coach surface can reference them (ADR-0002's rule for persisting them at all).
+      - *grading kept with that answer for this plan* → the coach review key was global
+        (`lb_review_<i>`); it is plan-scoped now, so a plan delete reaches it and no prep
+        reads another prep's grading.
+      - *a story bank you can reuse from one interview to the next* → `components/StoryBank.js`
+        makes the bank readable across preps, with "Keep for this prep" as the reuse path
+        through the existing notes seam. Before this the clause was copy with no mechanism.
+      - *you can delete a plan's data* → `lib/planData.js` + `components/DataDoors.js` (plan
+        door, resume door; the third door is on the bank). The known flag is closed: the door
+        shipped rather than the clause being rephrased.
+- [x] Live-verified in demo at zero cost, including the bug review would not have caught: the
+      time tracker's interval outlived the delete and re-created `lb_time_` seconds later.
+      Fixed and locked. 106 zero-API checks green.
 
-**Gate:** wires only after Phases 1–7 and S1–S4 are green. Do not paraphrase or invent copy.
+**Gate:** CLEARED. Phases 1–8 and S1–S4 were green before the wire; no copy was paraphrased.
 
 ---
 

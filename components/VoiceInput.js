@@ -93,12 +93,16 @@ export function formatDeliveryMetrics(metrics, takes = [], { includeHistory = tr
     .join("\n");
 }
 
-export default function VoiceInput({ value, onChange, onMetricsChange, onSkipQuestion, tone, question }) {
+// `initialTakes` seeds the take history from a previous session (Phase 0 —
+// takes persist per plan now). Numbering continues from it, so "take three" is
+// the third take of this ANSWER, not of this tab. Callers that have no stored
+// history (the diagnostic) pass nothing and behave exactly as before.
+export default function VoiceInput({ value, onChange, onMetricsChange, onSkipQuestion, tone, question, initialTakes }) {
   const [supported, setSupported] = useState(null);
   const [mode, setMode] = useState(tone === "gentle" ? "type" : "voice");
   const [listening, setListening] = useState(false);
   const [interim, setInterim] = useState("");
-  const [takes, setTakes] = useState([]);
+  const [takes, setTakes] = useState(() => (Array.isArray(initialTakes) ? initialTakes : []));
   const [metrics, setMetrics] = useState(null);
   const [nudge, setNudge] = useState("");
   const [lifeline, setLifeline] = useState(false);
@@ -391,8 +395,16 @@ export default function VoiceInput({ value, onChange, onMetricsChange, onSkipQue
             </div>
           )}
           {retakeNote && (
+            // Phase 0 / ADR-0002: takes are retained per plan now, so the old
+            // session-only line would be false in the other direction — and a
+            // zero-API lock keeps that wording out of this file for good. Both
+            // phrases here are verbatim fragments of the
+            // approved Neutral trust copy (which carries the full account and
+            // the delete door); this is the retake-moment reminder, not a
+            // second, drifting version of the disclosure.
             <p className="mt-2 text-xs leading-relaxed text-ink-faint">
-              I keep earlier take transcripts and metrics for this session only; they show where pressure bites. Audio is discarded.
+              I keep every take, not just the last, and the delivery signals I read from them — they show where
+              pressure bites. We never keep audio.
             </p>
           )}
           <label className="mt-3 block">

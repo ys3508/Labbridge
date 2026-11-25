@@ -113,3 +113,23 @@ delete; `lifted-from-jd` stays plan-stamped and dies with its plan. Therefore:
 - Fixture: a claim with events only in plan A returns nothing after A is deleted.
 - Fixture: resume delete removes resume text and all null-plan events.
 - Fixture: plan-delete confirmation copy names lost claim count, in both registers.
+
+## Implementation note — 2026-11-25 (Phase 0)
+
+Decided Jul 17 before the storage layer existed; built now, as specified.
+
+- **Where it lives.** `lib/planData.js` is the single statement of what a plan wrote —
+  the rule that makes "fail the build on a writer with no corresponding delete"
+  checkable against one list instead of several. It sweeps plan-scoped records by
+  plan-key suffix, so a `scopedPlanKey` prefix added later is deleted without anyone
+  remembering to add it here.
+- **The three doors.** Plan and resume on `components/DataDoors.js`; one story on
+  `components/StoryBank.js`, where the stories are.
+- **The diagnostic baseline** carries no plan of its own (it is written before the plan
+  exists). The first workspace to open after it was captured claims it, which is what
+  lets a delete purge this plan's "before" snapshot without reaching another plan's.
+- **Consequence 1, found the hard way.** The first live delete left `lb_time_` behind:
+  the time tracker is an interval that outlives the workspace render and wrote the
+  record back seconds later. Review did not catch it; watching storage after a delete
+  did. The clock stops on a delete now, and a zero-API lock keeps it stopped. Worth
+  remembering as the shape of a silent survivor: not a forgotten key, a live writer.
