@@ -1,9 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-
-const FILLERS = /\b(um+|uh+|erm+|like|you know|i mean|sort of|kind of)\b/gi;
-const FALSE_STARTS = /\b(sorry|let me start|let me restart|wait|actually)\b/gi;
+// The pure delivery read lives in lib/delivery.js so the checker can call it —
+// take numbering went wrong here once and nothing could test it.
+import { computeMetrics, formatDeliveryMetrics, nextTakeNumber } from "@/lib/delivery";
 
 // Silence thresholds (ms). ADR-0005 §5: 10s is the shipped freeze default and
 // "the number most likely to be wrong" — a named constant, not a literal, so it
@@ -14,84 +14,14 @@ const NUDGE_GENTLE_MS = 6000; // start-of-answer: first gentle prompt (gentle to
 const NUDGE_MS = 8000; // start-of-answer: first prompt (neutral tone)
 const OPTIONS_MS = 19000; // start-of-answer: offer starter phrase / type / skip
 
-function words(text) {
-  const latin = text.toLowerCase().match(/[a-z0-9]+(?:['-][a-z0-9]+)?/gi) || [];
-  const cjk = text.match(/[\u3400-\u9fff]/g) || [];
-  return latin.length + Math.ceil(cjk.length / 2);
-}
-
-function countMatches(text, pattern) {
-  return (text.match(pattern) || []).length;
-}
-
-function computeMetrics({ text, startedAt, endedAt, takeNumber, longPauseCount, freezeCount, mode }) {
-  const wordCount = words(text);
-  if (mode === "typed") {
-    // Typed answers carry NO pacing-derived keys — absent, not null. The clock
-    // never ran, so nothing downstream may render or reason about it.
-    return {
-      mode,
-      takeNumber,
-      wordCount,
-      fillerCount: countMatches(text, FILLERS),
-      falseStartCount: countMatches(text, FALSE_STARTS),
-      pacingMeasured: false,
-    };
-  }
-  const durationSec = Math.max(1, Math.round((endedAt - startedAt) / 1000));
-  return {
-    mode,
-    takeNumber,
-    durationSec,
-    wordCount,
-    wordsPerMinute: Math.round((wordCount / durationSec) * 60),
-    fillerCount: countMatches(text, FILLERS),
-    longPauseCount,
-    freezeCount,
-    falseStartCount: countMatches(text, FALSE_STARTS),
-    pacingMeasured: true,
-  };
-}
-
-function metricsLine(metrics) {
-  if (!metrics) return "";
-  if (metrics.mode === "typed") {
-    return [
-      "input=typed",
-      "pacing=not_measured",
-      `words=${metrics.wordCount}`,
-      `fillers=${metrics.fillerCount}`,
-      `false_starts=${metrics.falseStartCount}`,
-    ].join("; ");
-  }
-  return [
-    `input=${metrics.mode}`,
-    `take=${metrics.takeNumber}`,
-    `duration=${metrics.durationSec}s`,
-    `words=${metrics.wordCount}`,
-    `wpm=${metrics.wordsPerMinute}`,
-    `fillers=${metrics.fillerCount}`,
-    `long_pauses=${metrics.longPauseCount}`,
-    `freezes_10s_plus=${metrics.freezeCount || 0}`,
-    `false_starts=${metrics.falseStartCount}`,
-  ].join("; ");
-}
-
 function SpeechCtor() {
   if (typeof window === "undefined") return null;
   return window.SpeechRecognition || window.webkitSpeechRecognition || null;
 }
 
-export function formatDeliveryMetrics(metrics, takes = [], { includeHistory = true } = {}) {
-  const current = metricsLine(metrics);
-  const history = includeHistory ? takes
-    .slice(-3)
-    .map((take) => metricsLine(take.metrics))
-    .filter(Boolean) : [];
-  return [current && `Current answer: ${current}`, history.length && `Earlier takes kept as coaching signal:\n${history.join("\n")}`]
-    .filter(Boolean)
-    .join("\n");
-}
+// Re-exported, not re-implemented: PlanView and DiagnosticFlow import it from
+// here, and the delivery read itself now lives in lib/delivery.js.
+export { formatDeliveryMetrics };
 
 // `initialTakes` seeds the take history from a previous session (Phase 0 —
 // takes persist per plan now). Numbering continues from it, so "take three" is
@@ -183,7 +113,7 @@ export default function VoiceInput({ value, onChange, onMetricsChange, onSkipQue
       text: transcriptRef.current,
       startedAt: startedAtRef.current || endedAt,
       endedAt,
-      takeNumber: takes.length + 1,
+      takeNumber: nextTakeNumber(takes),
       longPauseCount: pauseCountRef.current,
       freezeCount: freezeCountRef.current,
       mode: "voice",
@@ -292,7 +222,10 @@ export default function VoiceInput({ value, onChange, onMetricsChange, onSkipQue
     if (nextMode === "type" && value.trim()) {
       const nextMetrics = computeMetrics({
         text: value,
-        takeNumber: takes.length || 1,
+        // Counting the restored takes: `takes.length || 1` was right while the
+        // list always started empty, and off by one once Phase 0 seeded it from
+        // storage — it labelled a typed answer with the LAST take's number.
+        takeNumber: nextTakeNumber(takes),
         mode: "typed",
       });
       setMetrics(nextMetrics);
@@ -305,7 +238,7 @@ export default function VoiceInput({ value, onChange, onMetricsChange, onSkipQue
     setMetrics(
       computeMetrics({
         text,
-        takeNumber: takes.length || 1,
+        takeNumber: nextTakeNumber(takes),
         mode: "typed",
       })
     );

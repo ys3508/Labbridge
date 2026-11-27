@@ -17,10 +17,17 @@
 // as a deterrent, never as a question about why. The register is Neutral (ADR-
 // 0007: a disclosure has no evidence to dial on).
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { deletePlanData, deleteResumeData, planDataSummary, resumeDataSummary } from "@/lib/planData";
 import { TRUST_COPY } from "@/lib/trustCopy";
 
+function joinClauses(parts) {
+  const rest = [...parts];
+  const last = rest.pop();
+  return rest.length ? `${rest.join(", ")} and ${last}` : last;
+}
+
+// The counted loss: the things the user made, each with its number.
 function countLine(summary) {
   const parts = [];
   if (summary.answers) parts.push(`${summary.answers} confirmed answer${summary.answers === 1 ? "" : "s"}`);
@@ -28,16 +35,38 @@ function countLine(summary) {
   if (summary.notes) parts.push(`${summary.notes} kept note${summary.notes === 1 ? "" : "s"}`);
   if (summary.claimsDeleted)
     parts.push(`${summary.claimsDeleted} banked stor${summary.claimsDeleted === 1 ? "y" : "ies"}`);
-  if (!parts.length) return "There is nothing stored for this prep yet.";
-  const last = parts.pop();
-  return `${parts.length ? `${parts.join(", ")} and ${last}` : last} go.`;
+  if (!parts.length) return "";
+  return `${joinClauses(parts)} go.`;
 }
 
-export default function DataDoors({ planKey, onDeleted }) {
+// The rest of what the delete reaches, in words rather than as a key count.
+// It exists because the counted line above went silent for a prep with no
+// confirmed answer yet and said "there is nothing stored" — while the delete
+// removed the working state, the generated plan included, and the receipt
+// afterwards named them. ADR-0006 consequence 3: the confirmation names what
+// is lost, and nothing it removes may be absent from it.
+function restClause(summary) {
+  const rest = [...(summary.otherRecords || [])];
+  if (summary.cachedPlans) rest.push("the plan itself, as it was generated for you");
+  if ((summary.unlabeledRecords || []).length) rest.push("other records this prep wrote");
+  return rest.length ? joinClauses(rest) : "";
+}
+
+// `revision` changes whenever something above this panel edited the same
+// records — today that is the story bank, which sits directly over the doors
+// and can erase a story or keep one for this prep while a confirmation is open.
+// The counts are the promise here, so they are re-read rather than snapshotted:
+// a user must not agree to a sentence that stopped being true while they read it.
+export default function DataDoors({ planKey, revision, onDeleted }) {
   const [open, setOpen] = useState("");
   const [summary, setSummary] = useState(null);
   const [resume, setResume] = useState(null);
   const [resumeGone, setResumeGone] = useState(false);
+
+  useEffect(() => {
+    if (open === "plan") setSummary(planDataSummary(planKey));
+    if (open === "resume") setResume(resumeDataSummary());
+  }, [revision, open, planKey]);
 
   const openPlanDoor = () => {
     if (open === "plan") return setOpen("");
@@ -77,7 +106,22 @@ export default function DataDoors({ planKey, onDeleted }) {
 
       {open === "plan" && summary && (
         <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-3">
-          <p className="text-sm leading-relaxed text-ink">{countLine(summary)}</p>
+          {!countLine(summary) && !restClause(summary) ? (
+            <p className="text-sm leading-relaxed text-ink">There is nothing stored for this prep yet.</p>
+          ) : (
+            <>
+              {countLine(summary) && (
+                <p className="text-sm leading-relaxed text-ink">{countLine(summary)}</p>
+              )}
+              {restClause(summary) && (
+                <p className={`text-sm leading-relaxed text-ink${countLine(summary) ? " mt-2" : ""}`}>
+                  {countLine(summary)
+                    ? `Also gone: ${restClause(summary)}.`
+                    : `No answers, takes, notes or stories yet. What goes: ${restClause(summary)}.`}
+                </p>
+              )}
+            </>
+          )}
           {summary.baseline && (
             // Consequence 3: the "before" snapshot dies with the delete, and the
             // progress moment built on it dies too. Said as a loss.

@@ -13,6 +13,7 @@ import { addNote, getNotes, deleteNote } from "@/lib/drillNotes";
 import { bankClaim, eraseClaim, getClaims, SOURCES, TIERS } from "@/lib/storybank";
 import { getTakes, saveTakes } from "@/lib/takes";
 import { claimDiagnosticBaseline } from "@/lib/planData";
+import { planKey, scopedPlanKey } from "@/lib/planKey";
 
 const post = (url, body) =>
   fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
@@ -495,6 +496,10 @@ export default function PlanView({ form, isBeginner, onBack }) {
       wiped.takes && `${wiped.takes} take${wiped.takes === 1 ? "" : "s"}`,
       wiped.notes && `${wiped.notes} note${wiped.notes === 1 ? "" : "s"}`,
       wiped.claims && `${wiped.claims} banked stor${wiped.claims === 1 ? "y" : "ies"}`,
+      // Named, not counted again: the cached generated plan is one of the
+      // records above. It gets words because until 2026-11-27 it survived the
+      // delete and the restore gate offered it back.
+      wiped.cachedPlans && `the generated plan${wiped.cachedPlans === 1 ? "" : "s"} among them`,
       wiped.baseline && "your first two answers",
     ].filter(Boolean);
     return (
@@ -902,7 +907,13 @@ export default function PlanView({ form, isBeginner, onBack }) {
                 currentPlanId={scopedPlanKey("lb_drill", plan.learningSequence)}
                 onReuse={(claim) => {
                   // Reuse = the story becomes this prep's material, through the
-                  // same notes seam the dig and the cheatsheet already read.
+                  // same notes seam the dig strip and the cheatsheet read. It
+                  // is kept for the PREP, not for one question, so it carries
+                  // no taskIndex — and the three consumers each had to learn to
+                  // read that: the dig strip (keptHere), the cheatsheet
+                  // (planLevelItems) and the assist context (buildDigNotesContext).
+                  // Before they did, this button stored a sentence no surface
+                  // showed, which is the bug the story bank was built to fix.
                   try {
                     addNote({
                       planKey: scopedPlanKey("lb_drill", plan.learningSequence),
@@ -921,6 +932,7 @@ export default function PlanView({ form, isBeginner, onBack }) {
               />
               <DataDoors
                 planKey={planKey(plan.learningSequence)}
+                revision={bankTick}
                 onDeleted={(result) => setWiped(result)}
               />
             </div>
@@ -1495,17 +1507,9 @@ function TaskTabs({ modules, activeIndex, done, onSelect }) {
   );
 }
 
-// Stable per-plan key so checkpoint progress survives a refresh.
-function planKey(seq) {
-  const s = (seq || []).map((x) => x.topic).join("|");
-  let h = 0;
-  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
-  return "lb_progress_" + (h >>> 0).toString(36);
-}
-
-function scopedPlanKey(prefix, seq) {
-  return `${prefix}_${planKey(seq)}`;
-}
+// Stable per-plan key so checkpoint progress survives a refresh. Derived in
+// lib/planKey.js, because lib/planData.js deletes by the same derivation and a
+// second copy here is how a record goes missing from a delete.
 
 function formatShortDate(epochMs) {
   const date = new Date(epochMs);
@@ -2966,9 +2970,21 @@ function WorkspacePanel({ step, moduleIndex, draft, onDraftChange }) {
 // the assistant's context alike.
 function buildDigNotesContext(notes = {}, moduleIndex = 0, kept = []) {
   const keptByTask = {};
+  // Kept material with no question index belongs to the whole prep (a story
+  // pulled forward from an earlier interview). It used to bucket under the key
+  // "null", which `Number()` then turned into NaN and the index filter dropped,
+  // so it reached nothing. It is a block of its own now, offered to every
+  // question — which is what "Keep for this prep" says.
+  const planLevel = [];
   for (const n of kept) {
-    if (Number(n?.taskIndex) <= moduleIndex && (n?.text || "").trim()) {
-      keptByTask[n.taskIndex] = [...(keptByTask[n.taskIndex] || []), n.text.trim()];
+    const text = (n?.text || "").trim();
+    if (!text) continue;
+    if (n?.taskIndex == null) {
+      planLevel.push(`- ${text}`);
+      continue;
+    }
+    if (Number(n.taskIndex) <= moduleIndex) {
+      keptByTask[n.taskIndex] = [...(keptByTask[n.taskIndex] || []), text];
     }
   }
   const indices = [...new Set([
@@ -2977,16 +2993,23 @@ function buildDigNotesContext(notes = {}, moduleIndex = 0, kept = []) {
   ])]
     .filter((i) => i <= moduleIndex)
     .sort((a, b) => a - b);
-  return indices
+  const perQuestion = indices
     .map((i) => {
       const blob = (notes[i] || "").trim();
       const keptLines = (keptByTask[i] || []).map((t) => `- ${t}`).join("\n");
       const body = [blob.slice(0, 800), keptLines].filter(Boolean).join("\n");
       return body ? `Q${i + 1}${i === moduleIndex ? " (this question)" : ""} notes:\n${body}` : "";
     })
-    .filter(Boolean)
-    .join("\n\n");
+    .filter(Boolean);
+  const planBlock = planLevel.length
+    ? `Kept for this prep (their own material, from any question):\n${planLevel.join("\n")}`
+    : "";
+  return [planBlock, ...perQuestion].filter(Boolean).join("\n\n");
 }
+
+// Which kept notes belong on question N: its own, plus the prep-level material
+// that carries no question index (a story reused from an earlier interview).
+const keptHere = (moduleIndex) => (n) => n?.taskIndex === moduleIndex || n?.taskIndex == null;
 
 function digModeStored() {
   try {
@@ -3134,7 +3157,7 @@ function DigStrip({ notes, onNotes, moduleIndex, task, kept = [], onDeleteKept }
           )}
         </ul>
       )}
-      {kept.filter((n) => n.taskIndex === moduleIndex).length > 0 && (
+      {kept.filter(keptHere(moduleIndex)).length > 0 && (
         // Kept notes (tap-to-notes, Phase 5): AI-condensed bullets the user chose
         // to keep. Discrete + individually deletable (ADR-0006: every writer has
         // a deleter), and they ride to the cheatsheet.
@@ -3142,7 +3165,7 @@ function DigStrip({ notes, onNotes, moduleIndex, task, kept = [], onDeleteKept }
           <p className="t-label text-ink-faint">Kept for the cheatsheet</p>
           <ul className="mt-1 space-y-1">
             {kept
-              .filter((n) => n.taskIndex === moduleIndex)
+              .filter(keptHere(moduleIndex))
               .map((n) => (
                 <li key={n.id} className="flex items-start justify-between gap-2 rounded-lg bg-white px-2.5 py-1.5 text-xs leading-relaxed text-ink ring-1 ring-slate-200">
                   <span className="min-w-0">{n.text}</span>

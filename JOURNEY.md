@@ -558,6 +558,53 @@ prep's records untouched, the story grounded elsewhere still in the bank, the re
 its own door), the resume door, and takes rehydrating as "2 takes kept as coaching signal."
 106 zero-API checks green, lint clean, no console errors. The drill build is done.
 
+**The review of Phase 0 found three things the locks could not see (Nov 27).**
+Phase 0 shipped with 106 green zero-API checks, and three real bugs underneath them —
+all in the same shape: the lock tested that a module or a surface was PRESENT, never
+that the behaviour reached anyone. **The generated plan survived its own delete.**
+`lib/planData.js` swept plan-scoped records by the `_<planKey>` suffix and argued in a
+comment that this covers everything "because PlanView derives all of them through
+scopedPlanKey". The generation cache does not: `lb_gen_<hash of the request payload>`
+is written before a plan exists, so a refresh does not re-bill an Opus call, and its key
+says nothing about the plan. It holds the whole plan. So a "real delete" left the
+central artifact — the strengths and gaps built from the resume and the JD — sitting in
+storage, and `savedPlans()`, which scans for exactly that prefix, offered it straight
+back, against the door's own "nothing here will offer it to you again". The fix moves
+the key derivation into `lib/planKey.js` so the writer and the deleter read ONE
+definition, and sweeps the cache by the plan it HOLDS. **The confirmation denied data
+the delete removed.** `countLine` only knew how to count answers, takes, notes and
+stories; with none of those yet it said "There is nothing stored for this prep yet."
+while the delete took the working state with it — and the receipt a second later said
+"Removed: 9 stored records." A prep that has been opened always has records, so this
+was the normal early state, not an edge case. The summary now carries words for each
+record it removes ("where you were in each task", "what you asked the assistant"), and
+a lock derives the known-prefix list from PlanView's own writers, so a new
+`scopedPlanKey` prefix fails the build until someone gives it copy. **"Keep for this
+prep" stored a sentence nothing showed.** The story-bank reuse wrote a note with no
+question index, and all three readers key on one: the dig strip filtered it out, the
+cheatsheet's `taskIndexOf` returned null and matched no section, and the assist context
+bucketed it under `"null"` → `NaN` → dropped. The button still said "Kept for this
+prep". Material kept for the PREP is now a thing each reader understands: a block of its
+own in the assist context, a "Kept for this prep" section at the top of the cheatsheet
+and its export, and visible on every question's kept list. The cheatsheet's assembly
+moved to `lib/cheatsheet.js` so the lock can test the output instead of grepping the
+component. Verified live in demo at zero cost: the reuse reaching the cheatsheet and its
+Markdown, both confirmation shapes, the delete taking `lb_gen_` for this plan while
+sparing another plan's and the in-flight marker, zero survivors after two interval
+ticks, and the earlier prep's story still banked.
+
+The two smaller ones went the same way — to a lib, so a check could call them.
+**Take numbering**: `takes.length || 1` had been right for a list that always began
+empty and became off-by-one the moment Phase 0 seeded it from storage, labelling a
+typed answer with the LAST take's number. (It never reached the coach prompt: the
+typed metrics line omits `take=` entirely. It was wrong in the stored record, not in
+what the model saw — smaller than the review said.) The delivery read is now
+`lib/delivery.js`, `nextTakeNumber` is the one derivation for voice and typed alike,
+and the checker calls it. **The stale confirmation**: the door snapshotted its counts
+on open, while the story bank sits directly above it and can change them — so a user
+could agree to a sentence that had stopped being true. The counts are re-read when the
+bank changes. 127 zero-API checks, lint clean, no console errors on a clean load.
+
 ---
 
 ## Where it stands

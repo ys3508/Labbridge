@@ -121,6 +121,14 @@ implemented; see JOURNEY.md for the story.)*
       banking gate (bank on existence, badge on quality) + verdict-backed badge; notes →
       cheatsheet. **Gated:** cost probe (Codex measures the full loop; meter-vs-bundle UI
       waits on the number). STT = browser Web Speech (v1). (Jul 18)
+      **Reviewed Nov 27:** CC review of the Phase 0 branch found three bugs under 106 green
+      checks — the generated plan (`lb_gen_<payload-hash>`) surviving its own delete and
+      being re-offered by the restore gate, the delete confirmation saying "nothing is
+      stored" while removing the working state, and "Keep for this prep" writing a note no
+      surface read. Two smaller ones too: take numbering ignoring the takes it had just
+      restored, and a delete confirmation holding counts that had stopped being true. All
+      five fixed on the branch, with locks that test behaviour rather than presence (127
+      checks). New pure seams: `lib/planKey.js`, `lib/cheatsheet.js`, `lib/delivery.js`.
       **DONE Nov 25:** phases 1-8 shipped Jul 18; Phase 0 (the trust-copy wire + the three
       clauses it needed true — retained takes, plan-scoped grading, a readable/reusable
       story bank — plus the delete doors) shipped Nov 25 on `claude/phase0-trust-wire`.

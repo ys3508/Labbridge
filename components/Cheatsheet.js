@@ -1,51 +1,19 @@
-function textOf(value) {
-  if (typeof value === "string") return value;
-  return value?.text || value?.claim || value?.title || value?.question || "";
-}
+import {
+  buildCheatsheetMarkdown,
+  itemsOf,
+  planLevelItems,
+  sectionsFor,
+  textOf,
+} from "@/lib/cheatsheet";
 
-function questionTitle(question, index) {
-  if (typeof question === "string") return question;
-  return question?.title || question?.question || question?.prompt || `Question ${index + 1}`;
-}
-
-function taskIndexOf(item) {
-  const value = item?.taskIndex ?? item?.task_index ?? item?.questionIndex ?? item?.question_index;
-  return Number.isFinite(Number(value)) ? Number(value) : null;
-}
-
-function sectionsFor(questions = [], notes = [], claims = []) {
-  const maxIndex = Math.max(
-    questions.length - 1,
-    ...notes.map(taskIndexOf).filter((i) => i != null),
-    ...claims.map(taskIndexOf).filter((i) => i != null),
-    0
-  );
-  return Array.from({ length: maxIndex + 1 }, (_, index) => ({
-    index,
-    title: questionTitle(questions[index], index),
-    notes: notes.filter((note) => taskIndexOf(note) === index),
-    claims: claims.filter((claim) => taskIndexOf(claim) === index),
-  }));
-}
-
-function markdownFor(sections) {
-  const lines = ["# Drill Cheatsheet", ""];
-  sections.forEach((section) => {
-    lines.push(`## ${section.title}`, "");
-    const items = [...section.notes.map(textOf), ...section.claims.map(textOf)].map((item) => item.trim()).filter(Boolean);
-    if (!items.length) {
-      lines.push("Nothing banked here yet.", "");
-      return;
-    }
-    items.forEach((item) => lines.push(`- ${item}`));
-    lines.push("");
-  });
-  return lines.join("\n").trim();
-}
-
+// Pure assembly of what the user kept: nothing here is generated, and an empty
+// question says so. The assembly itself lives in lib/cheatsheet.js so the
+// zero-API checker can test what reaches the page instead of grepping for it.
 export default function Cheatsheet({ questions = [], notes = [], claims = [] }) {
   const sections = sectionsFor(questions, notes, claims);
-  const markdown = markdownFor(sections);
+  const planLevel = planLevelItems(notes, claims);
+  const planItems = planLevel.map(textOf).map((item) => item.trim()).filter(Boolean);
+  const markdown = buildCheatsheetMarkdown(sections, planLevel);
   const href = `data:text/markdown;charset=utf-8,${encodeURIComponent(markdown)}`;
 
   return (
@@ -57,8 +25,22 @@ export default function Cheatsheet({ questions = [], notes = [], claims = [] }) 
         </a>
       </div>
       <div className="space-y-4">
+        {planItems.length > 0 && (
+          // Kept for the prep, not for one question — a story reused from an
+          // earlier interview. First, because it is available to all of them.
+          <section className="space-y-2">
+            <h3 className="text-xs font-semibold uppercase tracking-[0.08em] text-slate-500">Kept for this prep</h3>
+            <ul className="space-y-1.5 text-sm text-slate-800">
+              {planItems.map((item, itemIndex) => (
+                <li key={`prep-${itemIndex}`} className="leading-6">
+                  {item}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
         {sections.map((section) => {
-          const items = [...section.notes.map(textOf), ...section.claims.map(textOf)].map((item) => item.trim()).filter(Boolean);
+          const items = itemsOf(section);
           return (
             <section key={section.index} className="space-y-2">
               <h3 className="text-xs font-semibold uppercase tracking-[0.08em] text-slate-500">{section.title}</h3>
@@ -81,4 +63,4 @@ export default function Cheatsheet({ questions = [], notes = [], claims = [] }) 
   );
 }
 
-export { markdownFor as buildCheatsheetMarkdown };
+export { buildCheatsheetMarkdown };

@@ -45,9 +45,14 @@ import {
   deletePlanData,
   deleteResumeData,
   drillKeyFor,
+  genCacheKeysForPlan,
   planDataSummary,
+  planRecordLabels,
   resumeDataSummary,
 } from "../lib/planData.js";
+import { buildCheatsheetMarkdown } from "../lib/cheatsheet.js";
+import { planKey as libPlanKey } from "../lib/planKey.js";
+import { computeMetrics, formatDeliveryMetrics, nextTakeNumber } from "../lib/delivery.js";
 import { TRUST_COPY } from "../lib/trustCopy.js";
 
 let failures = 0;
@@ -583,6 +588,174 @@ if (/Keep for this prep/.test(bankSrc)) ok("the story bank gives the reuse mecha
 else fail("the story bank has no reuse path, so 'reuse from one interview to the next' is copy without a mechanism");
 if (/Delete this story/.test(bankSrc)) ok("the story bank carries the third door (one story)");
 else fail("the story bank has no per-story delete");
+
+
+// ---------------------------------------------------------------------------
+// 2026-11-27 review fixes. Each lock below is the check that WOULD have caught
+// the bug: all three survived 106 green checks because the locks tested that a
+// surface or a module was present, not that the behaviour reached anyone.
+// ---------------------------------------------------------------------------
+
+// 1. The generated plan is plan-scoped data, and its key is not. A delete that
+//    leaves `lb_gen_<payload-hash>` behind leaves the whole plan behind, and
+//    PlanView's restore gate then offers a deleted prep back — against the
+//    door's own "nothing here will offer it to you again".
+const genSeqA = [{ topic: "cohort definition" }, { topic: "claims joins" }];
+const genSeqB = [{ topic: "something else entirely" }];
+const genPlanKeyA = libPlanKey(genSeqA);
+const genStorage = createPlanDataStorage({
+  [`lb_gen_${"hashA"}`]: JSON.stringify({ plan: { learningSequence: genSeqA }, savedAt: 1 }),
+  [`lb_gen_${"hashB"}`]: JSON.stringify({ plan: { learningSequence: genSeqB }, savedAt: 2 }),
+  lb_gen_inflight: "1764200000000",
+  [`lb_drafts_${genPlanKeyA}`]: JSON.stringify({ 0: "said it out loud" }),
+});
+const genOpts = {
+  storage: genStorage,
+  storybank: { store: createStorybankStore() },
+  notes: { store: createDrillNotesStore() },
+  takes: { store: createTakesStore() },
+};
+if (genCacheKeysForPlan(genStorage, genPlanKeyA).length === 1)
+  ok("the cached generated plan is identified by the plan it holds, not by its key");
+else fail("the generation cache cannot be matched to its plan, so a delete cannot reach it");
+if (planDataSummary(genPlanKeyA, genOpts).cachedPlans === 1)
+  ok("the plan-delete summary names the generated plan among what goes");
+else fail("the plan-delete summary does not account for the cached generated plan");
+const genResult = deletePlanData(genPlanKeyA, genOpts);
+if (!genStorage.getItem("lb_gen_hashA") && genResult.cachedPlans === 1)
+  ok("a plan delete purges the cached generated plan (ADR-0006 consequence 1)");
+else fail("a plan delete leaves the generated plan in the generation cache — the restore gate will re-offer it");
+if (genStorage.getItem("lb_gen_hashB") && genStorage.getItem("lb_gen_inflight"))
+  ok("the generation-cache sweep spares another plan's cache and the in-flight marker");
+else fail("the generation-cache sweep reached a record that is not this plan's");
+// The writer and the deleter must read ONE derivation. Two copies of planKey is
+// how the cache escaped in the first place.
+if (/from "@\/lib\/planKey"/.test(planViewSrc) && !/function planKey\(seq\)/.test(planViewSrc))
+  ok("PlanView derives the plan key from lib/planKey.js, the same module the delete uses");
+else fail("PlanView re-implements the plan key, so a delete can derive it differently from the writer");
+// Any NEW global localStorage key in PlanView has to be considered here: a
+// literal key is by definition not plan-scoped, so it cannot be swept.
+const globalKeyWrites = [...planViewSrc.matchAll(/localStorage\.setItem\("([a-z_0-9]+)"/g)].map((m) => m[1]);
+const allowedGlobalKeys = ["lb_dig_mode", "lb_gen_inflight"];
+const unexpectedGlobals = globalKeyWrites.filter((key) => !allowedGlobalKeys.includes(key));
+if (!unexpectedGlobals.length)
+  ok("PlanView writes no un-swept global key beyond the declared exemptions (ADR-0006 consequence 1)");
+else fail(`PlanView writes global key(s) no delete can reach: ${unexpectedGlobals.join(", ")}`);
+
+// 2. The confirmation may not deny data that the delete removes. Before the
+//    fix, a prep with no confirmed answer read "There is nothing stored for
+//    this prep yet" while the delete took the working state with it.
+const quietStorage = createPlanDataStorage({
+  "lb_progress_quiet": "[0]",
+  "lb_moments_lb_progress_quiet": "{}",
+  "lb_chat_2_lb_progress_quiet": "[]",
+  "lb_time_lb_progress_quiet": "{}",
+  "lb_drafts_lb_progress_quiet": "{}",
+});
+const quietOpts = {
+  storage: quietStorage,
+  storybank: { store: createStorybankStore() },
+  notes: { store: createDrillNotesStore() },
+  takes: { store: createTakesStore() },
+};
+const quiet = planDataSummary("lb_progress_quiet", quietOpts);
+if (!quiet.answers && !quiet.takes && !quiet.notes && !quiet.claimsDeleted && quiet.records > 0)
+  ok("a prep with nothing the user made can still hold records a delete removes (the case that lied)");
+else fail("the quiet-prep fixture no longer reproduces the case the confirmation got wrong");
+if (quiet.otherRecords.length && quiet.otherRecords.every((label) => /[a-z] [a-z]/.test(label)))
+  ok("the confirmation has words for the working state, not a key count (consequence 3)");
+else fail("the plan-delete confirmation cannot name the working state it removes");
+if (!quiet.unlabeledRecords.length)
+  ok("every plan-scoped record prefix has copy for the confirmation");
+else fail(`plan-scoped record(s) the confirmation has no words for: ${quiet.unlabeledRecords.join(", ")}`);
+// The real guard: the known-prefix list is derived from the writers, so a new
+// scopedPlanKey prefix in PlanView fails this until it is given words.
+// `scopedPlanKey(`lb_chat_${i}`, seq)` and `scopedPlanKey("lb_time", seq)` both
+// land here; the trailing underscore of the interpolated forms is not part of
+// the prefix.
+const writtenPrefixes = [
+  ...new Set(
+    [...planViewSrc.matchAll(/scopedPlanKey\(\s*`?"?(lb_[a-z_]+)/g)].map((m) => m[1].replace(/_$/, ""))
+  ),
+];
+const labelledStorage = createPlanDataStorage(
+  Object.fromEntries(writtenPrefixes.map((prefix) => [`${prefix}_lb_progress_cover`, "{}"]))
+);
+const coverage = planRecordLabels(labelledStorage, "lb_progress_cover");
+if (!coverage.unlabeled.length)
+  ok("every scopedPlanKey prefix PlanView writes is named in the delete confirmation's vocabulary");
+else fail(`scopedPlanKey prefix(es) with no confirmation copy: ${coverage.unlabeled.join(", ")}`);
+const doorsCopySrc = fs.readFileSync("components/DataDoors.js", "utf8");
+if (/No answers, takes, notes or stories yet/.test(doorsCopySrc) && /Also gone:/.test(doorsCopySrc))
+  ok("the confirmation keeps a clause for the records the counted line does not cover");
+else fail("the confirmation can go silent on records the delete removes");
+
+// 3. Kept material with no question index must REACH a surface. "Keep for this
+//    prep" wrote a note that the dig strip, the cheatsheet and the assist
+//    context each dropped, while the button said "Kept for this prep".
+const planLevelNote = { id: "n1", taskIndex: null, text: "ran a QoE review end to end", source: "story-bank" };
+const questionNote = { id: "n2", taskIndex: 1, text: "the peg moved 400k" };
+const sheet = buildCheatsheetMarkdown(
+  [
+    { index: 0, title: "Q1", notes: [], claims: [] },
+    { index: 1, title: "Q2", notes: [questionNote], claims: [] },
+  ],
+  [planLevelNote]
+);
+if (/## Kept for this prep/.test(sheet) && /ran a QoE review end to end/.test(sheet))
+  ok("a story kept for the prep reaches the cheatsheet and its export (story-bank reuse, item 4)");
+else fail("a story kept for the prep never reaches the cheatsheet — the reuse button stores nothing anyone sees");
+if (/taskIndex === moduleIndex \|\| n\?\.taskIndex == null/.test(planViewSrc))
+  ok("the dig strip shows prep-level kept material on every question");
+else fail("the dig strip filters out prep-level kept material");
+if (/Kept for this prep \(their own material, from any question\)/.test(planViewSrc))
+  ok("prep-level kept material is handed to the dig assist context as its own block");
+else fail("prep-level kept material never reaches the dig assist context");
+if (/planLevelItems/.test(fs.readFileSync("components/Cheatsheet.js", "utf8")))
+  ok("the rendered cheatsheet reads prep-level kept material, not only the per-question sections");
+else fail("the rendered cheatsheet has no reader for prep-level kept material");
+
+
+// 4. Take numbering counts the takes restored from storage. `takes.length || 1`
+//    was correct while the list always began empty and became off-by-one the
+//    moment Phase 0 seeded it — the kind of break that only shows on the second
+//    session, which is why the read lives in lib/delivery.js and is called here
+//    rather than grepped.
+if (nextTakeNumber([]) === 1 && nextTakeNumber([{}, {}]) === 3)
+  ok("a take is numbered by its position in this ANSWER, restored takes included (ADR-0002)");
+else fail(`take numbering is wrong: fresh=${nextTakeNumber([])}, after two restored=${nextTakeNumber([{}, {}])}`);
+const typedAfterRestore = computeMetrics({ text: "typed it out instead", takeNumber: nextTakeNumber([{}, {}]), mode: "typed" });
+if (typedAfterRestore.takeNumber === 3 && typedAfterRestore.pacingMeasured === false)
+  ok("a typed answer after two restored takes is take three, and still claims no pacing (ADR-0005)");
+else fail("typed metrics after restored takes carry the wrong take number or a pacing claim");
+// Code only: the comment above the fix quotes the old expression on purpose.
+const voiceCode = voiceSrc
+  .split("\n")
+  .filter((line) => !line.trim().startsWith("//"))
+  .join("\n");
+if (!/takes\.length \|\| 1/.test(voiceCode) && !/takes\.length \+ 1/.test(voiceCode))
+  ok("VoiceInput numbers every take through the one derivation, voice and typed alike");
+else fail("VoiceInput still numbers takes inline, so the voice and typed paths can disagree");
+// The history the coach is shown must come from the stored takes, in order.
+const twoTakes = [
+  { metrics: computeMetrics({ text: "first rough go", startedAt: 0, endedAt: 30000, takeNumber: 1, longPauseCount: 2, freezeCount: 0, mode: "voice" }) },
+  { metrics: computeMetrics({ text: "tighter second go", startedAt: 0, endedAt: 20000, takeNumber: 2, longPauseCount: 0, freezeCount: 0, mode: "voice" }) },
+];
+const coachView = formatDeliveryMetrics(twoTakes[1].metrics, twoTakes);
+if (/take=1/.test(coachView) && /take=2/.test(coachView) && !/take=3/.test(coachView))
+  ok("the coach is shown each restored take once, by its own number");
+else fail("the delivery history the coach sees repeats or renumbers takes");
+
+// 5. The delete confirmation re-reads its counts. The story bank sits directly
+//    above the doors and can change them while a confirmation is open; a stale
+//    sentence is one the user agreed to and was not true.
+const doorsFreshSrc = fs.readFileSync("components/DataDoors.js", "utf8");
+if (/revision/.test(doorsFreshSrc) && /useEffect\(\(\) => \{\s*if \(open === "plan"\) setSummary/.test(doorsFreshSrc))
+  ok("an open delete confirmation re-reads its counts when the records change");
+else fail("the delete confirmation can show counts that stopped being true while it was open");
+if (/revision=\{bankTick\}/.test(planViewSrc))
+  ok("the workspace tells the doors when the story bank changed");
+else fail("the story bank can change the records without the doors hearing about it");
 
 
 process.exit(failures ? 1 : 0);
